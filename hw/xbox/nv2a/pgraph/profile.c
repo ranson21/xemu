@@ -21,6 +21,58 @@
 
 NV2AStats g_nv2a_stats;
 
+/*
+ * Apex: the guest's frame rate, written down.
+ *
+ * xemu shows a frame rate in its own overlay and logs none, so a game that
+ * stutters on a console nobody is sitting at with a keyboard leaves nothing
+ * to read afterwards. With XEMU_FPS_LOG set, one line goes to stderr every
+ * ten seconds: the average frames a second over those ten, the fewest in
+ * any one of them, and the longest gap between two frames. Unset, this is
+ * one branch a frame.
+ */
+static void nv2a_profile_log_frame(int64_t now)
+{
+    static int on = -1;
+    static int64_t window_start, second_start, last;
+    static int64_t frames, in_second, fewest, worst_us;
+
+    if (on < 0) {
+        on = getenv("XEMU_FPS_LOG") != NULL;
+        window_start = second_start = last = now;
+        fewest = INT64_MAX;
+    }
+    if (!on) {
+        return;
+    }
+
+    int64_t gap = now - last;
+    last = now;
+    if (gap > worst_us) {
+        worst_us = gap;
+    }
+    /* Whole seconds that have gone by; one with no frame in it counts as 0. */
+    while (now - second_start >= 1000000) {
+        if (in_second < fewest) {
+            fewest = in_second;
+        }
+        in_second = 0;
+        second_start += 1000000;
+    }
+    in_second++;
+    frames++;
+
+    if (now - window_start >= 10000000) {
+        fprintf(stderr, "xemu-fps: avg=%.1f fewest=%" PRId64 " worst_ms=%.1f\n",
+                frames * 1000000.0 / (now - window_start),
+                fewest == INT64_MAX ? frames : fewest, worst_us / 1000.0);
+        window_start = now;
+        frames = 0;
+        fewest = INT64_MAX;
+        worst_us = 0;
+    }
+}
+
 void nv2a_profile_increment(void)
 {
     int64_t now = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
@@ -29,6 +81,8 @@ void nv2a_profile_increment(void)
 
     static int64_t frame_count = 0;
     frame_count++;
+
+    nv2a_profile_log_frame(now);
 
     static int64_t ts = 0;
     int64_t delta = now - ts;
